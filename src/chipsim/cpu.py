@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 STAGES = ("IF", "ID", "EX", "WB")
@@ -322,12 +323,13 @@ class RunResult:
     halted: bool
     program: list[Instr]
     tx_bits: list[int]
+    _retired_halt: bool = False
 
     @property
     def stop_reason(self) -> str:
         if not self.halted:
             return "cycle_limit"
-        if self.trace and self.trace[-1].stages["WB"] == "HLT":
+        if self._retired_halt or (self.trace and self.trace[-1].stages["WB"] == "HLT"):
             return "hlt"
         return "rom_end"
 
@@ -584,7 +586,14 @@ def run_program(
     forwarding: bool = True,
     ram: list[int] | None = None,
     max_cycles: int = 5000,
+    retain_trace: bool = True,
+    on_cycle: Callable[[CycleTrace], None] | None = None,
 ) -> RunResult:
+    """Run the pipeline, optionally consuming rows without storing the waveform.
+
+    With retain_trace=False the result still carries final state and counters.
+    Its trace and tx_bits lists are empty. on_cycle receives each completed row.
+    """
     prog = assemble(source) if isinstance(source, str) else list(source)
     if not prog:
         raise AssemblyError("expected at least one instruction")
@@ -595,10 +604,13 @@ def run_program(
     stalls = flushes = forwards = 0
     while not cpu.done() and cpu.cycle < max_cycles:
         t = cpu.step()
-        trace.append(t)
+        if retain_trace:
+            trace.append(t)
         stalls += t.stall
         flushes += int(t.flush > 0)
         forwards += len(t.forward)
+        if on_cycle is not None:
+            on_cycle(t)
     return RunResult(
         trace=trace,
         regs=list(cpu.regs),
@@ -612,4 +624,5 @@ def run_program(
         halted=cpu.done(),
         program=cpu.rom,
         tx_bits=[t.tx for t in trace],
+        _retired_halt=cpu.done() and cpu.halt_fetched,
     )

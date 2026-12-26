@@ -96,6 +96,34 @@ Exit code 0 means the pipeline drained after `hlt` or `rom_end`. Exit code
 2 reports invalid input. To retain backward compatibility, `halted`
 reports either kind of completed run.
 
+### Run long traces
+
+`chipsim run` streams each complete cycle to the requested destinations.
+Memory use for CLI summaries and JSON export stays bounded as the cycle budget
+increases. A JSON waveform still requires disk space proportional to its length.
+The CLI writes a temporary file on the destination filesystem and replaces the
+destination once the JSON is complete. A valid cycle-limited trace is saved
+with exit code 3. Invalid assembly and failed writes leave the previous file
+intact. Use a separate output name for the source and the waveform.
+
+Python programs keep the full trace by default. Use a callback to collect only
+the events you need, for example the cycle number and transferred byte at each
+RAM access.
+
+```python
+from chipsim import run_program
+
+def report(row):
+    if row.mem_addr is not None:
+        print(row.cycle, row.mem_addr, row.mem_data)
+
+result = run_program("LDI R0,42\nST R0,[R1]\nHLT", retain_trace=False, on_cycle=report)
+print(result.cycles, result.stop_reason, result.ram[0])
+```
+
+With `retain_trace=False` the returned `trace` and `tx_bits` lists are empty.
+The final registers, memory, flags, stop reason and counters are still available.
+
 ## Proof sheet
 
 ![proof sheet](docs/proof-sheet.png)
