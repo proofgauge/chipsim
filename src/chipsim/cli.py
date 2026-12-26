@@ -58,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_demo = sub.add_parser("demo", help="Render the clock-by-clock demo GIF")
     p_demo.add_argument("--preset", default="risc-fibonacci")
+    p_demo.add_argument("--fps", type=int, default=10, help="GIF frames per second (1 to 100)")
     p_demo.add_argument("-o", "--output", default="docs/demo.gif")
 
     p_asm = sub.add_parser("asm", help="Assemble a source file and print machine words")
@@ -167,7 +168,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Rendered proof sheet: {render_proof_sheet(args.output)}")
             return 0
         if args.command == "demo":
-            out = render_demo_gif(args.output, preset=args.preset)
+            out = render_demo_gif(args.output, preset=args.preset, fps=args.fps)
             print(f"Rendered demo GIF: {out} ({out.stat().st_size:,} bytes)")
             return 0
         if args.command == "asm":

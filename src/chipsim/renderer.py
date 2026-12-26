@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from chipsim import _gif
+
 from .cpu import BRANCHES, RunResult, run_program
 from .presets import PRESET_LIST, get_preset
 
@@ -640,6 +642,7 @@ def render_demo_gif(
     width: int = 480,
     height: int = 270,
 ) -> Path:
+    _gif.validate(1, fps)
     p = get_preset(preset)
     res = simulate_preset(preset)
     frames = []
@@ -657,14 +660,4 @@ def render_demo_gif(
         frames.append(
             fr.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
         )
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=int(1000 / fps),
-        loop=0,
-        optimize=True,
-    )
-    return out
+    return _gif.save(output, frames, fps)
