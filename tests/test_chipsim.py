@@ -245,10 +245,12 @@ def test_studio_endpoints(studio_url):
     src = urllib.request.quote("LDI R0, 9\nHLT")
     st, _, body = _get(studio_url + f"/api/summary?source={src}")
     assert json.loads(body)["registers"]["R0"] == 9
-    with pytest.raises(urllib.error.HTTPError) as ei:
-        _get(studio_url + "/api/summary?source=NOPE")
-    with ei.value as error:
-        assert error.code == 400
+    for source in ("NOPE", "", "%20%20"):
+        with pytest.raises(urllib.error.HTTPError) as ei:
+            _get(studio_url + "/api/summary?source=" + source)
+        with ei.value as error:
+            assert error.code == 400
+            assert json.loads(error.read())["error"]
     with pytest.raises(urllib.error.HTTPError) as ei:
         _get(studio_url + "/missing")
     with ei.value as error:
