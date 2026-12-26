@@ -16,7 +16,7 @@ _CACHE: dict[tuple[str, bool], object] = {}
 
 
 def _result(preset: str | None, source: str | None, forwarding: bool):
-    if source is not None and source.strip():
+    if source is not None:
         return run_program(source, forwarding=forwarding), "Custom Assembly", None
     p = get_preset(preset or PRESET_LIST[0].key)
     key = (p.key, forwarding)
@@ -85,6 +85,7 @@ async function refresh(setCycle) {
   const j = await r.json();
   if (!r.ok) { $('err').textContent = j.error; return; }
   summary = j;
+  if (!j.halted) $('err').textContent = 'Cycle limit reached. The trace is incomplete.';
   $('cycle').max = j.cycles;
   if (setCycle) $('cycle').value = Math.min(setCycle, j.cycles);
   if (+$('cycle').value > j.cycles) $('cycle').value = j.cycles;

@@ -1,6 +1,6 @@
 # chipsim
 
-**Gate-level / RTL pipelined 8-bit RISC CPU simulator with live silicon-die datapath visualization and a logic-analyzer waveform tracer.**
+**Instruction and cycle model of a pipelined 8-bit RISC CPU simulator with live silicon-die datapath visualization and a logic-analyzer waveform tracer.**
 Pure Python + NumPy, CPU-only, MIT licensed.
 
 ![chipsim demo](docs/demo.gif)
@@ -60,9 +60,41 @@ chipsim studio --port 8765                     # http://127.0.0.1:8765
 | `OUT Rd` | TX pin ← Rd bit 0 |
 | `NOP`, `HLT` | no-op, halt |
 
-Encoding: 16-bit words, `opcode[15:11] rd[10:8] rs[7:5] imm[7:0]`.
+Each 16-bit word has a 5-bit opcode at bits 15–11. Register instructions
+use bits 10–8 for Rd and 7–5 for Rs. Immediate and branch forms use bits
+7–0 for the constant or absolute target instead of a second register.
+There are 256 ROM words and 256 bytes of RAM. This educational pipeline
+models instructions and cycle timing. The illustrated die and buses are
+schematic. Gate delays and electrical waveforms are outside the model.
 
-Pipeline timing: register writes happen in the first half of WB, so a producer two instructions earlier is visible to ID. With forwarding on, a distance-1 RAW dependency is bypassed from the WB-stage producer into EX; a load followed immediately by a consumer costs one stall bubble. With forwarding off, ID stalls until every older producer has written back. Taken branches flush the IF and ID stages.
+### Check a dependency by hand
+
+```python
+from chipsim import run_program
+
+program = "LDI R0, 7\nADD R0, R0\nHLT"
+for bypass in (True, False):
+    r = run_program(program, forwarding=bypass)
+    print(r.regs[0], r.cycles, r.stalls, r.stop_reason)
+```
+
+Both runs produce 14. With forwarding the program takes 6 cycles and no
+stalls. Without forwarding it takes 7 cycles with one stall. In cycle 3
+the producer is in EX. In cycle 4 it writes R0 before ID reads the register,
+and EX contains the bubble. An intervening NOP removes the need to stall.
+A load followed by an immediate consumer costs one bubble even with bypass.
+Branches consult the flags in EX and a taken branch cancels younger work.
+
+The JSON trace records ROM addresses in `stage_addr` for the occupied
+stages, including squashed instructions marked ✗. Memory transfers are
+reported separately as `mem_addr` and `mem_data` even if a simultaneous EX
+operation drives `bus`. A missing transfer has JSON null values.
+
+Use `chipsim run --asm program.asm --max-cycles 100 --json trace.json` to
+bound a loop. Exit code 3 and `cycle_limit` mean the trace is partial.
+Exit code 0 means the pipeline drained after `hlt` or `rom_end`. Exit code
+2 reports invalid input. To retain backward compatibility, `halted`
+reports either kind of completed run.
 
 ## Proof sheet
 

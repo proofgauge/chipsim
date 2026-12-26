@@ -125,6 +125,8 @@ def render_frame(
     compact: bool = False,
 ) -> Image.Image:
     """Render one clock cycle of the datapath + logic analyzer."""
+    if not res.trace:
+        raise ValueError("no cycles to render")
     cycle = max(1, min(cycle, len(res.trace)))
     t = res.trace[cycle - 1]
     s = width / 960.0
@@ -161,7 +163,7 @@ def render_frame(
     ipc = retired / t.cycle
     ex_txt = _stage_instr(t, "EX")
     hz = (
-        "STALL (load-use bubble)"
+        "STALL (register RAW)"
         if t.stall
         else (
             f"FLUSH x{t.flush} (branch taken)"

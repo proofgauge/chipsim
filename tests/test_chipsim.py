@@ -174,19 +174,21 @@ def test_renderer_frame_and_preset(tmp_path):
     assert render_frame(res, 10_000).size == (960, 540)  # clamped
     out = tmp_path / "f.png"
     img.save(out)
-    assert Image.open(out).size == (960, 540)
+    with Image.open(out) as im:
+        assert im.size == (960, 540)
 
 
 def test_proof_sheet(tmp_path):
     out = render_proof_sheet(tmp_path / "sheet.png", tile_w=480, tile_h=270)
-    assert Image.open(out).size == (1440, 64 + 540)
+    with Image.open(out) as im:
+        assert im.size == (1440, 64 + 540)
 
 
 def test_demo_gif(tmp_path):
     out = render_demo_gif(tmp_path / "demo.gif", preset="pipeline-hazard")
-    im = Image.open(out)
-    assert im.size == (480, 270)
-    assert im.n_frames > 5
+    with Image.open(out) as im:
+        assert im.size == (480, 270)
+        assert im.n_frames > 5
     assert out.stat().st_size < 8 * 1024 * 1024
 
 
@@ -199,7 +201,8 @@ def test_cli(tmp_path, capsys):
     assert data["ram"][0xF0] == 21 and len(data["trace"]) == data["cycles"]
     png = tmp_path / "r.png"
     assert cli_main(["render", "--preset", "alu-stress", "--cycle", "8", "-o", str(png)]) == 0
-    assert Image.open(png).size == (960, 540)
+    with Image.open(png) as im:
+        assert im.size == (960, 540)
     asm = tmp_path / "p.asm"
     asm.write_text("LDI R0, 3\nHLT\n")
     assert cli_main(["asm", str(asm)]) == 0
@@ -244,7 +247,9 @@ def test_studio_endpoints(studio_url):
     assert json.loads(body)["registers"]["R0"] == 9
     with pytest.raises(urllib.error.HTTPError) as ei:
         _get(studio_url + "/api/summary?source=NOPE")
-    assert ei.value.code == 400
+    with ei.value as error:
+        assert error.code == 400
     with pytest.raises(urllib.error.HTTPError) as ei:
         _get(studio_url + "/missing")
-    assert ei.value.code == 404
+    with ei.value as error:
+        assert error.code == 404

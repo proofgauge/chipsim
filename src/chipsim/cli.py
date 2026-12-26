@@ -6,7 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .cpu import AssemblyError, assemble, run_program
+from .cpu import assemble, run_program
 from .presets import get_preset, list_presets
 from .renderer import pick_cycle, render_demo_gif, render_frame, render_proof_sheet
 from .studio import run_studio
@@ -38,6 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_run = sub.add_parser("run", help="Assemble and run a program; print registers, RAM and stats")
     prog_args(p_run)
+    p_run.add_argument("--max-cycles", type=int, default=5000, help="Stop with exit code 3 at this cycle budget")
     p_run.add_argument("--trace", action="store_true", help="Print the per-cycle pipeline trace")
     p_run.add_argument("--json", help="Write full result + waveform trace as JSON")
 
@@ -75,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "run":
             src, _title, _key = _source(args)
-            res = run_program(src, forwarding=not args.no_forwarding)
+            res = run_program(src, forwarding=not args.no_forwarding, max_cycles=args.max_cycles)
             if args.trace:
                 print(
                     "cyc  PC  IF               ID               EX               WB               ZCV stall fwd"
@@ -91,16 +92,18 @@ def main(argv: list[str] | None = None) -> int:
             print("ram (nonzero): " + ("  ".join(f"[{i:02X}]={v:02X}" for i, v in nz) or "(empty)"))
             print(
                 f"cycles={res.cycles} retired={res.retired} ipc={res.ipc:.3f} stalls={res.stalls} "
-                f"flushes={res.flushes} forwards={res.forwards} halted={res.halted}"
+                f"flushes={res.flushes} forwards={res.forwards} halted={res.halted} stop={res.stop_reason}"
             )
             if args.json:
                 Path(args.json).write_text(json.dumps(res.to_dict(), indent=1), encoding="utf-8")
                 print(f"Wrote JSON: {args.json}")
-            return 0
+            return 0 if res.halted else 3
         if args.command == "render":
             src, title, key = _source(args)
             res = run_program(src, forwarding=not args.no_forwarding)
             c = args.cycle if args.cycle is not None else pick_cycle(res, key)
+            if not 1 <= c <= res.cycles:
+                raise ValueError(f"cycle must be between 1 and {res.cycles}")
             img = render_frame(
                 res,
                 c,
@@ -129,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "studio":
             run_studio(args.host, args.port)
             return 0
-    except (AssemblyError, KeyError, OSError) as exc:
+    except (ValueError, KeyError, OSError) as exc:
         print(f"error: {exc}")
         return 2
     return 1
