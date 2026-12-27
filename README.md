@@ -106,6 +106,15 @@ destination once the JSON is complete. A valid cycle-limited trace is saved
 with exit code 3. Invalid assembly and failed writes leave the previous file
 intact. Use a separate output name for the source and the waveform.
 
+When reading `--asm sum.asm`, use separate paths for `run --json` and
+`render -o`. Both commands reject a direct match, a symbolic or hard link
+to the source, and a path such as `new/../sum.asm` even before `new` exists.
+You can still write a distinct file in a new folder, such as `new/wave.json`.
+Avoid changing links or moving files during a run.
+
+Run `python -m pytest -q tests/test_input_protection.py` to check both
+output paths with the addition example above.
+
 Python programs keep the full trace by default. Use a callback to collect only
 the events you need, for example the cycle number and transferred byte at each
 RAM access.

@@ -71,7 +71,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _check_destination(args, path: Path) -> None:
-    if args.asm and path.exists() and path.samefile(args.asm):
+    if not args.asm:
+        return
+    source = Path(args.asm)
+    # A missing parent makes exists() false for new/../sum.asm until mkdir runs.
+    # Resolve first, then compare file identities to catch hard links as well.
+    try:
+        target = path.resolve(strict=False)
+    except RuntimeError as exc:
+        raise ValueError("Cannot resolve output path") from exc
+    if target == source.resolve() or (target.exists() and target.samefile(source)):
         raise ValueError("Choose an output path different from the assembly source")
 
 
@@ -88,6 +97,7 @@ def _waveform_file(args):
         temp = Path(directory) / "trace.json"
         with temp.open("w", encoding="utf-8") as out:
             yield out
+        _check_destination(args, dest)
         temp.replace(dest)
 
 
@@ -161,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             out = Path(args.output)
             out.parent.mkdir(parents=True, exist_ok=True)
+            _check_destination(args, out)
             img.save(out, format="PNG")
             print(f"Rendered PNG: {out} ({args.width}x{args.height}, cycle {c}/{res.cycles})")
             return 0
