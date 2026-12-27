@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 
 STAGES = ("IF", "ID", "EX", "WB")
 
@@ -57,10 +58,8 @@ class Instr:
 
     @property
     def writes(self) -> int | None:
-        form = OPS[self.op][1]
         if self.op in ("NOP", "HLT", "ST", "CMP", "OUT") or self.op in BRANCHES:
             return None
-        _ = form
         return self.rd
 
     @property
@@ -111,6 +110,8 @@ def _reg(tok: str, lineno: int) -> int:
 def _num(tok: str, labels: dict[str, int], lineno: int) -> int:
     t = tok.strip().strip("[]")
     if t in labels:
+        if labels[t] >= 256:
+            raise AssemblyError(f"line {lineno}: label '{t}' is outside the 8-bit address space")
         return labels[t]
     try:
         v = int(t, 0)
@@ -147,6 +148,8 @@ def assemble(source: str) -> list[Instr]:
                 raise AssemblyError(f"line {n}: duplicate label '{label}'")
             labels[label] = pc
         if line:
+            if pc >= 256:
+                raise AssemblyError(f"line {n}: program exceeds 256 ROM words")
             pc += 1
     prog: list[Instr] = []
     for n, _label, line in parsed:
@@ -189,7 +192,14 @@ def decode(word: int, addr: int = 0) -> Instr:
     op = NAMES.get(word >> 11)
     if op is None:
         raise AssemblyError(f"invalid opcode in word 0x{word:04X}")
-    return Instr(op, (word >> 8) & 7, (word >> 5) & 7, word & 0xFF, addr)
+    form = OPS[op][1]
+    return Instr(
+        op,
+        (word >> 8) & 7 if form in ("ri", "rr", "r") else 0,
+        (word >> 5) & 7 if form == "rr" else 0,
+        word & 0xFF if form in ("a", "ri") else 0,
+        addr,
+    )
 
 
 # ---------------------------------------------------------------- ALU
@@ -274,12 +284,18 @@ class CycleTrace:
     active: list[str]
     wb_reg: int | None
     mem_addr: int | None
+    mem_data: int | None = None
 
     def to_dict(self) -> dict:
         return {
             "cycle": self.cycle,
             "pc": self.pc,
             "stages": self.stages,
+            "stage_addr": self.stage_addr,
+            "active": self.active,
+            "wb_reg": self.wb_reg,
+            "mem_addr": self.mem_addr,
+            "mem_data": self.mem_data,
             "ir": self.ir,
             "bus": self.bus,
             "alu_out": self.alu_out,
@@ -307,6 +323,15 @@ class RunResult:
     halted: bool
     program: list[Instr]
     tx_bits: list[int]
+    _retired_halt: bool = False
+
+    @property
+    def stop_reason(self) -> str:
+        if not self.halted:
+            return "cycle_limit"
+        if self._retired_halt or (self.trace and self.trace[-1].stages["WB"] == "HLT"):
+            return "hlt"
+        return "rom_end"
 
     @property
     def ipc(self) -> float:
@@ -321,6 +346,7 @@ class RunResult:
             "flushes": self.flushes,
             "forwards": self.forwards,
             "halted": self.halted,
+            "stop_reason": self.stop_reason,
             "registers": {f"R{i}": v for i, v in enumerate(self.regs)},
             "flags": {"Z": self.flags.z, "C": self.flags.c, "V": self.flags.v},
             "ram": self.ram,
@@ -333,8 +359,13 @@ class CPU:
     """4-stage pipeline IF -> ID -> EX -> WB with optional EX/MEM forwarding."""
 
     def __init__(self, program: list[Instr], ram: list[int] | None = None, forwarding: bool = True):
-        self.rom = list(program)
+        if len(program) > 256:
+            raise AssemblyError("program exceeds 256 ROM words")
+        self.rom = [replace(ins, addr=i) for i, ins in enumerate(program)]
+        self.pending_bubble = False
         self.ram = list(ram) if ram is not None else [0] * 256
+        if len(self.ram) > 256 or any(not isinstance(b, int) or not 0 <= b <= 255 for b in self.ram):
+            raise ValueError("RAM must contain at most 256 bytes in the range 0..255")
         self.ram += [0] * (256 - len(self.ram))
         self.forwarding = forwarding
         self.regs = [0] * 8
@@ -397,6 +428,8 @@ class CPU:
                 active.append("REGW")
                 bus = wb.result
             self.retired += 1
+
+        mem_data = bus if mem_addr is not None else None
 
         # ---- EX
         branch_taken = False
@@ -467,26 +500,17 @@ class CPU:
         # ---- ID (reads registers; WB writes happen first half-cycle so WB value is visible)
         new_ex: Slot | None = None
         id_stall = False
-        if idd is not None:
+        if idd is not None and not branch_taken:
             active += ["ID", "DEC"]
-            hazard_ex = ex is not None and (
-                (ex.ins.writes is not None and ex.ins.writes in idd.reads)
-                or (ex.ins.sets_flags and idd.uses_flags)
-            )
-            hazard_wb = wb is not None and (
-                (wb.ins.writes is not None and wb.ins.writes in idd.reads)
-                or (wb.ins.sets_flags and idd.uses_flags)
-            )
-            if not self.forwarding and (hazard_ex or hazard_wb):
-                id_stall = True
-            elif (
-                self.forwarding and ex is not None and ex.ins.op == "LD" and ex.ins.rd in idd.reads
-            ):
-                id_stall = True  # load-use hazard: one bubble
+            # WB is already visible to ID. Branches consult flags during EX, one
+            # cycle after the preceding EX updated them. Only an EX writer can
+            # still block decode, and the load data misses the bypass deadline.
+            if ex is not None and ex.ins.writes in idd.reads:
+                id_stall = not self.forwarding or ex.ins.op == "LD"
             if id_stall:
                 stall = 1
                 active.append("STALL")
-            elif not branch_taken:
+            else:
                 a = self.regs[idd.rd]
                 b = self.regs[idd.rs]
                 new_ex = Slot(idd, a, b)
@@ -496,7 +520,10 @@ class CPU:
         new_if: Instr | None = idd
         fetched: Instr | None = None
         if branch_taken:
-            flush = int(idd is not None) + int(not self.halt_fetched and pc_before < len(self.rom))
+            if not self.halt_fetched and pc_before < len(self.rom):
+                fetched = self.rom[pc_before]
+                active += ["IF", "PC", "ROM"]
+            flush = int(idd is not None) + int(fetched is not None)
             self.pc = target
             self.halt_fetched = False  # a speculatively fetched HLT is squashed
             new_if = None
@@ -510,17 +537,22 @@ class CPU:
                 active += ["IF", "PC", "ROM"]
 
         self.ex_wb = new_wb
-        self.id_ex = None if (id_stall or branch_taken) else new_ex
-        if branch_taken:
-            self.id_ex = None
+        self.id_ex = new_ex
+        bubble = self.pending_bubble
+        self.pending_bubble = id_stall
         self.if_id = new_if
 
         stages = {
             "IF": fetched.text() if fetched is not None else ("(stall)" if id_stall else "—"),
             "ID": idd.text() if idd is not None else "—",
-            "EX": ex.ins.text() if ex is not None else ("BUBBLE" if stall else "—"),
+            "EX": ex.ins.text() if ex is not None else ("BUBBLE" if bubble else "—"),
             "WB": wb.ins.text() if wb is not None else "—",
         }
+        addresses = {stage: ins.addr for stage, ins in zip(
+            STAGES, (fetched, idd, ex.ins if ex else None, wb.ins if wb else None), strict=True
+        ) if ins is not None}
+        if branch_taken and fetched is not None:
+            stages["IF"] += " ✗"
         if branch_taken and idd is not None:
             stages["ID"] = idd.text() + " ✗"
         cur = ex.ins if ex is not None else (idd if idd is not None else fetched)
@@ -528,7 +560,7 @@ class CPU:
             cycle=self.cycle,
             pc=pc_before,
             stages=stages,
-            stage_addr={},
+            stage_addr=addresses,
             ir=cur.word if cur is not None else 0,
             bus=bus & 0xFF,
             alu_out=alu_out & 0xFF,
@@ -544,6 +576,7 @@ class CPU:
             active=sorted(set(active)),
             wb_reg=wb_reg,
             mem_addr=mem_addr,
+            mem_data=mem_data,
         )
 
 
@@ -553,17 +586,31 @@ def run_program(
     forwarding: bool = True,
     ram: list[int] | None = None,
     max_cycles: int = 5000,
+    retain_trace: bool = True,
+    on_cycle: Callable[[CycleTrace], None] | None = None,
 ) -> RunResult:
+    """Run the pipeline, optionally consuming rows without storing the waveform.
+
+    With retain_trace=False the result still carries final state and counters.
+    Its trace and tx_bits lists are empty. on_cycle receives each completed row.
+    """
     prog = assemble(source) if isinstance(source, str) else list(source)
+    if not prog:
+        raise AssemblyError("expected at least one instruction")
+    if type(max_cycles) is not int or max_cycles <= 0:
+        raise ValueError("max_cycles must be a positive integer")
     cpu = CPU(prog, ram=ram, forwarding=forwarding)
     trace: list[CycleTrace] = []
     stalls = flushes = forwards = 0
     while not cpu.done() and cpu.cycle < max_cycles:
         t = cpu.step()
-        trace.append(t)
+        if retain_trace:
+            trace.append(t)
         stalls += t.stall
         flushes += int(t.flush > 0)
         forwards += len(t.forward)
+        if on_cycle is not None:
+            on_cycle(t)
     return RunResult(
         trace=trace,
         regs=list(cpu.regs),
@@ -575,6 +622,7 @@ def run_program(
         flushes=flushes,
         forwards=forwards,
         halted=cpu.done(),
-        program=prog,
+        program=cpu.rom,
         tx_bits=[t.tx for t in trace],
+        _retired_halt=cpu.done() and cpu.halt_fetched,
     )

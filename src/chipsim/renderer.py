@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from chipsim import _gif
+
 from .cpu import BRANCHES, RunResult, run_program
 from .presets import PRESET_LIST, get_preset
 
@@ -125,6 +127,8 @@ def render_frame(
     compact: bool = False,
 ) -> Image.Image:
     """Render one clock cycle of the datapath + logic analyzer."""
+    if not res.trace:
+        raise ValueError("no cycles to render")
     cycle = max(1, min(cycle, len(res.trace)))
     t = res.trace[cycle - 1]
     s = width / 960.0
@@ -161,7 +165,7 @@ def render_frame(
     ipc = retired / t.cycle
     ex_txt = _stage_instr(t, "EX")
     hz = (
-        "STALL (load-use bubble)"
+        "STALL (register RAW)"
         if t.stall
         else (
             f"FLUSH x{t.flush} (branch taken)"
@@ -638,6 +642,7 @@ def render_demo_gif(
     width: int = 480,
     height: int = 270,
 ) -> Path:
+    _gif.validate(1, fps)
     p = get_preset(preset)
     res = simulate_preset(preset)
     frames = []
@@ -655,14 +660,4 @@ def render_demo_gif(
         frames.append(
             fr.quantize(colors=128, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
         )
-    out = Path(output)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    frames[0].save(
-        out,
-        save_all=True,
-        append_images=frames[1:],
-        duration=int(1000 / fps),
-        loop=0,
-        optimize=True,
-    )
-    return out
+    return _gif.save(output, frames, fps)

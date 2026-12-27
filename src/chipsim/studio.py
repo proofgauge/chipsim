@@ -16,7 +16,9 @@ _CACHE: dict[tuple[str, bool], object] = {}
 
 
 def _result(preset: str | None, source: str | None, forwarding: bool):
-    if source is not None and source.strip():
+    if source is not None:
+        if not source.strip():
+            raise AssemblyError("Enter a program before assembling.")
         return run_program(source, forwarding=forwarding), "Custom Assembly", None
     p = get_preset(preset or PRESET_LIST[0].key)
     key = (p.key, forwarding)
@@ -51,8 +53,68 @@ _HTML = r"""<!doctype html>
  .err { color:#f45660; font-size:12px; white-space:pre-line; }
  main { flex:1; display:flex; align-items:center; justify-content:center; padding:24px; }
  #preview { max-width:100%; max-height:90vh; border:1px solid var(--border); border-radius:8px; box-shadow:0 16px 48px rgba(0,0,0,.6); }
+
+:root { color-scheme: dark; }
+select {
+  -webkit-appearance: none;
+  appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  padding-right: 30px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 51%),
+                    linear-gradient(135deg, currentColor 50%, transparent 51%);
+  background-position: right 15px center, right 10px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+}
+@media (forced-colors: active) {
+  select { appearance: auto; background-image: none; padding-right: 0; }
+}
+input:focus-visible, select:focus-visible, textarea:focus-visible,
+button:focus-visible, a:focus-visible {
+  outline: 3px solid #88dbff;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+}
+
+nav { display: none; }
+aside, main { min-width: 0; }
+aside { overflow-wrap: anywhere; }
+aside label, aside textarea { min-width: 0; }
+main img { box-sizing: border-box; min-width: 0; height: auto; object-fit: contain; }
+@media (max-width: 800px) {
+  body { flex-direction: column; }
+  nav {
+    position: sticky; top: 0; z-index: 2; display: flex;
+    background: #0c111c; border-bottom: 1px solid #30394c;
+  }
+  nav a {
+    flex: 1; text-align: center; padding: 14px 6px; color: #cce7ff;
+    font-size: 14px; line-height: 20px; text-underline-offset: 4px;
+  }
+  nav a:focus-visible { outline-offset: -4px; }
+  aside, main {
+    width: 100%; box-sizing: border-box; scroll-margin-top: 56px;
+  }
+  aside { padding: 16px; border-right: 0; }
+  aside input[type=range] { margin-inline: 0; min-height: 28px; }
+  aside select, aside button { min-height: 38px; }
+  main { padding: 12px; flex: none; }
+  main img { width: 100%; max-height: none; }
+}
+a.dl:not([href]), button:disabled { opacity: .6; cursor: not-allowed; }
+.stats { overflow-wrap: anywhere; }
 </style></head><body>
-<aside>
+<nav aria-label="Studio sections">
+  <a href="#settings">Settings</a>
+  <a href="#stage">Preview</a>
+</nav>
+<aside id="settings" tabindex="-1">
  <div><h1>CHIPSIM STUDIO</h1><div class="sub">PG-8 4-stage pipelined 8-bit RISC · MIT · proofgauge</div></div>
  <label>Preset<select id="preset">__OPTIONS__</select></label>
  <label class="chk"><input type="checkbox" id="fwd" checked/> Data forwarding enabled</label>
@@ -65,10 +127,10 @@ _HTML = r"""<!doctype html>
    <a class="dl" id="png" download="chipsim-frame.png">Export PNG</a>
    <a class="dl" id="json" download="chipsim-waveform.json">Export JSON Waveform</a>
  </div>
- <div class="err" id="err"></div>
+ <div class="err" id="err" role="status"></div>
  <div class="stats" id="stats">loading…</div>
 </aside>
-<main><img id="preview" alt="datapath"/></main>
+<main id="stage" tabindex="-1"><img id="preview" alt="datapath"/></main>
 <script>
 const SRC = __SOURCES__;
 const $ = (id) => document.getElementById(id);
@@ -79,49 +141,108 @@ function params() {
   p.set('forwarding', $('fwd').checked ? '1' : '0');
   return p;
 }
+let revision = 0, frame = 0, edited = false, framePending = false;
+function stopPlayback() {
+  clearInterval(timer);
+  timer = null;
+  $('play').textContent = '\u25B6 Play';
+}
+function invalidate(message) {
+  revision++;
+  frame++;
+  framePending = false;
+  stopPlayback();
+  summary = null;
+  for (const id of ['play', 'cycle', 'reset']) $(id).disabled = true;
+  for (const id of ['png', 'json']) $(id).removeAttribute('href');
+  $('preview').removeAttribute('src');
+  $('stats').textContent = '';
+  $('v_cycle').textContent = '—';
+  $('err').textContent = message;
+}
 async function refresh(setCycle) {
-  $('err').textContent = '';
-  const r = await fetch('/api/summary?' + params().toString());
-  const j = await r.json();
-  if (!r.ok) { $('err').textContent = j.error; return; }
+  invalidate('Running…');
+  const current = revision;
+  let j;
+  try {
+    const r = await fetch('/api/summary?' + params().toString());
+    j = await r.json();
+    if (current !== revision) return;
+    if (!r.ok) { $('err').textContent = j.error; return; }
+  } catch {
+    if (current === revision) $('err').textContent = 'Summary unavailable. Try again.';
+    return;
+  }
   summary = j;
+  $('err').textContent = j.halted ? '' : 'Cycle limit reached. The trace is incomplete.';
   $('cycle').max = j.cycles;
-  if (setCycle) $('cycle').value = Math.min(setCycle, j.cycles);
-  if (+$('cycle').value > j.cycles) $('cycle').value = j.cycles;
+  const requested = setCycle === 'focus' ? j.focus : setCycle || +$('cycle').value;
+  $('cycle').value = Math.min(requested, j.cycles);
+  for (const id of ['play', 'cycle', 'reset']) $(id).disabled = false;
+  $('json').href = '/api/waveform.json?' + params().toString();
   draw();
 }
 function draw() {
+  if (!summary) return;
   const c = $('cycle').value;
-  $('v_cycle').textContent = c + ' / ' + (summary ? summary.cycles : '?');
+  $('v_cycle').textContent = c + ' / ' + summary.cycles;
   const p = params(); p.set('cycle', c);
-  $('preview').src = '/api/frame.png?' + p.toString();
-  $('png').href = $('preview').src;
-  $('json').href = '/api/waveform.json?' + params().toString();
-  if (summary) {
-    const t = summary.trace[+c - 1];
-    const regs = t.registers.map((v, i) => 'R' + i + '=' + v.toString(16).toUpperCase().padStart(2, '0')).join(' ');
-    $('stats').textContent = 'cycles ' + summary.cycles + '  retired ' + summary.retired + '  IPC ' + summary.ipc + '\n' +
-      'stalls ' + summary.stalls + '  flushes ' + summary.flushes + '  forwards ' + summary.forwards + '\n' +
-      'IF ' + t.stages.IF + '\nID ' + t.stages.ID + '\nEX ' + t.stages.EX + '\nWB ' + t.stages.WB + '\n' + regs +
-      '\nZ' + t.flags.Z + ' C' + t.flags.C + ' V' + t.flags.V + '  TX=' + t.tx;
-  }
+  const url = '/api/frame.png?' + p.toString();
+  const current = ++frame;
+  $('png').removeAttribute('href');
+  framePending = true;
+  const next = new Image();
+  next.onload = () => {
+    if (current !== frame) return;
+    framePending = false;
+    next.onload = next.onerror = null;
+    next.id = 'preview';
+    next.alt = 'datapath';
+    $('preview').replaceWith(next);
+    $('png').href = url;
+    $('err').textContent = summary.halted ? '' : 'Cycle limit reached. The trace is incomplete.';
+  };
+  next.onerror = () => {
+    if (current !== frame) return;
+    framePending = false;
+    stopPlayback();
+    $('preview').removeAttribute('src');
+    $('err').textContent = 'Frame unavailable. Select a cycle to retry.';
+  };
+  next.src = url;
+  const t = summary.trace[+c - 1];
+  const regs = t.registers.map((v, i) => 'R' + i + '=' + v.toString(16).toUpperCase().padStart(2, '0')).join(' ');
+  $('stats').textContent = 'cycles ' + summary.cycles + '  retired ' + summary.retired + '  IPC ' + summary.ipc + '\n' +
+    'stalls ' + summary.stalls + '  flushes ' + summary.flushes + '  forwards ' + summary.forwards + '\n' +
+    'IF ' + t.stages.IF + '\nID ' + t.stages.ID + '\nEX ' + t.stages.EX + '\nWB ' + t.stages.WB + '\n' + regs +
+    '\nZ' + t.flags.Z + ' C' + t.flags.C + ' V' + t.flags.V + '  TX=' + t.tx;
 }
-$('preset').onchange = () => { custom = null; $('src').value = SRC[$('preset').value]; refresh().then(() => { if (summary) { $('cycle').value = summary.focus; draw(); } }); };
-$('fwd').onchange = () => refresh();
+$('preset').onchange = () => {
+  custom = null;
+  edited = false;
+  $('src').value = SRC[$('preset').value];
+  refresh('focus');
+};
+$('src').oninput = () => {
+  edited = true;
+  invalidate('Assemble the edited source to view its trace.');
+};
+$('fwd').onchange = () => { if (!edited) refresh(); };
 $('cycle').oninput = draw;
-$('assemble').onclick = () => { custom = $('src').value; refresh(1); };
+$('assemble').onclick = () => { custom = $('src').value; edited = false; refresh(1); };
 $('reset').onclick = () => { $('cycle').value = 1; draw(); };
 $('play').onclick = () => {
-  if (timer) { clearInterval(timer); timer = null; $('play').textContent = '\u25B6 Play'; return; }
+  if (timer) { stopPlayback(); return; }
   $('play').textContent = '\u275A\u275A Pause';
   timer = setInterval(() => {
+    if (framePending) return;
     let c = +$('cycle').value + 1;
     if (summary && c > summary.cycles) c = 1;
     $('cycle').value = c; draw();
   }, 250);
 };
 $('src').value = SRC[$('preset').value];
-refresh().then(() => { if (summary) { $('cycle').value = summary.focus; draw(); } });
+refresh('focus');
 </script></body></html>"""
 
 
@@ -148,14 +269,18 @@ class StudioHandler(BaseHTTPRequestHandler):
         if filename:
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # A tab may close or discard a frame while it is being drawn.
+            return
 
     def _json(self, obj, status: int = 200) -> None:
         self._send(json.dumps(obj).encode(), "application/json", status)
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
-        q = parse_qs(url.query)
+        q = parse_qs(url.query, keep_blank_values=True)
         if url.path in ("/", "/index.html"):
             self._send(_html().encode(), "text/html; charset=utf-8")
             return
